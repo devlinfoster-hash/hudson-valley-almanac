@@ -3629,6 +3629,9 @@ function SubmitForm({ onClose }) {
               <p style={{ fontSize: 13, color: "#4A6472", textAlign: "center", marginTop: 12 }}>
                 <a href={`mailto:${CONTACT_EMAIL}?subject=Add My Business to Hudson Valley Almanac`} style={{ color: "#1C3A5E" }}>or email us</a>
               </p>
+              <p style={{ fontSize: 13, color: "#4A6472", textAlign: "center", marginTop: 8 }}>
+                Want top placement? See <Link to="/advertise" onClick={onClose} style={{ color: "#1C3A5E" }}>Advertise</Link>.
+              </p>
             </div>
           )}
         </div>
