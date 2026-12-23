@@ -10,7 +10,9 @@
 // added after the last build).
 import snapshot from "./listings.json";
 import mapSnapshot from "./listings-map.json";
+import siteStats from "./site-stats.json";
 import { isListingOnMap } from "../utils/map-listings.js";
+import { featuredFirst } from "../utils/featured.js";
 import { buildFallHarvestSections } from "../utils/fall-harvest.js";
 import {
   categories,
@@ -27,6 +29,10 @@ import {
 const ALL = Array.isArray(snapshot?.listings) ? snapshot.listings : [];
 // The /map snapshot (public.listings_map): which listings /map can show.
 const MAP_ALL = Array.isArray(mapSnapshot?.listings) ? mapSnapshot.listings : [];
+// Paid Featured listings on the build date (scripts/snapshot.mjs). They go to
+// the top of county, category and county-by-category pages; nothing else about
+// the listing changes.
+const PAID_FEATURED = new Set(Array.isArray(siteStats?.paidFeaturedIds) ? siteStats.paidFeaturedIds : []);
 
 // Only the fields the listing-card UI on county/category/combo pages renders —
 // keeps the loader data inlined into each prerendered page small.
@@ -43,6 +49,9 @@ function compact(l) {
     tags: Array.isArray(l.tags) ? l.tags : [],
     hours: l.hours,
     season_end: l.season_end ?? null,
+    // Featured cards show the phone and website up front; other cards don't,
+    // so only Featured listings carry them (keeps the loader data small).
+    ...(PAID_FEATURED.has(l.id) ? { phone: l.phone ?? null, website: l.website ?? null } : {}),
   };
 }
 
@@ -239,7 +248,7 @@ function paginate(listings, page) {
 export function countyLoader(slug, page) {
   const county = resolveCounty(slug);
   if (!county) return null;
-  const listings = ALL.filter((l) => l.county === county).sort(byName);
+  const listings = featuredFirst(ALL.filter((l) => l.county === county).sort(byName), PAID_FEATURED);
   // Tiles present in this county, for internal cross-links to combos. Bucket each
   // listing's raw DB category into its tile so multi-key tiles count correctly
   // and untiled categories (facebook/buysell) are skipped.
@@ -267,7 +276,7 @@ export function categoryLoader(slug, page) {
   const cat = getCategory(slug);
   if (!cat) return null;
   const keys = categoryKeys(cat);
-  const listings = ALL.filter((l) => keys.includes(l.category)).sort(byName);
+  const listings = featuredFirst(ALL.filter((l) => keys.includes(l.category)).sort(byName), PAID_FEATURED);
   // Counties present in this category, for internal cross-links to combos.
   const counts = new Map();
   for (const l of listings) {
@@ -295,7 +304,7 @@ export function comboLoader(cSlug, catSlug, page) {
   const cat = getCategory(catSlug);
   if (!county || !cat) return null;
   const keys = categoryKeys(cat);
-  const listings = ALL.filter((l) => l.county === county && keys.includes(l.category)).sort(byName);
+  const listings = featuredFirst(ALL.filter((l) => l.county === county && keys.includes(l.category)).sort(byName), PAID_FEATURED);
   if (listings.length === 0) return null;
   const paged = paginate(listings, page);
   if (!paged) return null;

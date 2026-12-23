@@ -17,6 +17,7 @@ import PwaPrompts from "./pwa/PwaPrompts.jsx";
 import { BOOKS, booksForCounty, booksForListing } from "./data/books.js";
 import { validateEmail, suggestEmailFix } from "./utils/email.js";
 import { submitListing, FIELD_MAX_LENGTHS } from "./utils/submit-listing.js";
+import { sendInquiry, INQUIRY_MAX_LENGTHS } from "./utils/advertise-inquiry.js";
 import { localToday, isSeasonEnded } from "./utils/season.js";
 import { sortSeasonEndedLast } from "./utils/fall-harvest.js";
 import { BOOK_LINKS } from "./data/book-links.js";
@@ -177,6 +178,13 @@ const PUBLIC_LISTING_COLUMNS =
 // The admin dashboard's columns live in src/utils/admin-listings.js.
 
 const CONTACT_EMAIL = "hello@hudsonvalleyalmanac.com";
+
+// Listings with paid Featured placement on the build date (see /advertise and
+// src/utils/featured.js). Their cards and listing pages carry a "Featured"
+// badge everywhere they appear; county and category pages also list them first.
+// The older boolean `featured` column is not paid and gets no badge.
+const PAID_FEATURED_IDS = new Set(Array.isArray(SITE_STATS.paidFeaturedIds) ? SITE_STATS.paidFeaturedIds : []);
+const isPaidFeaturedId = (id) => id != null && PAID_FEATURED_IDS.has(id);
 const FACEBOOK_URL = "https://www.facebook.com/1072963332575328";
 
 // The footer's navigation links. Each entry is an internal route (`to`), an
@@ -196,6 +204,7 @@ const NAV_LINKS = [
   { label: "News", to: "/news" },
   { label: "Contact Us", href: `mailto:${CONTACT_EMAIL}` },
   { label: "Submit a Listing", submit: true },
+  { label: "Advertise", to: "/advertise" },
 ];
 
 // Top-level error boundary so an unexpected render error (or a thrown failure
@@ -298,6 +307,7 @@ export const routes = [
       { path: "fire-towers", Component: FireTowersPage },
       { path: "freezer-full", Component: FreezerFullPage },
       { path: "about", Component: AboutPage },
+      { path: "advertise", Component: AdvertisePage },
       { path: "books", Component: BooksPage },
       { path: "news", Component: NewsIndexPage },
       {
@@ -511,13 +521,32 @@ export function PageMeta({ title, description, canonical, ogType = "website", no
 // homepage and the county/category/combo landing pages so they render identical
 // markup from the same shape of data.
 function ResultCard({ d }) {
+  const featured = isPaidFeaturedId(d.id);
+  return (
+    <Link to={`/listing/${d.slug}`} className={`listing-card${featured ? " listing-card-featured" : ""}`}>
+      <ResultCardBody d={d} featured={featured} />
+    </Link>
+  );
+}
+
+// "Featured" label for paid placement. Always shown on a paid listing, so the
+// badge itself says the placement is paid.
+function FeaturedBadge() {
+  return <span className="featured-badge" title="Paid placement">Featured</span>;
+}
+
+// The inside of a listing card. A Featured card adds the badge and shows the
+// phone and website up front, above the hours.
+function ResultCardBody({ d, featured = false }) {
   // d.category is a raw DB value; resolve it to its tile (handles multi-key
   // tiles like agency/professional -> "Agencies & Professional Services").
   const cat = getCategoryForKey(d.category);
+  const site = featured && d.website ? String(d.website).replace(/^https?:\/\/(www\.)?/i, "").replace(/\/$/, "") : "";
   return (
-    <Link to={`/listing/${d.slug}`} className="listing-card">
+    <>
       <div className="listing-card-top">
         <div>
+          {featured ? <FeaturedBadge /> : null}
           <div className="listing-name">{d.name}</div>
           <div className="listing-meta">{cat ? cat.icon : ""} {cat ? cat.label : ""} - {d.town}, {d.county} Co.{d.established ? " - Est. " + d.established : ""}</div>
         </div>
@@ -527,9 +556,15 @@ function ResultCard({ d }) {
           apart, so the prerendered card no longer matched React's on hydration
           (React error #418). The listing page itself links the URLs. */}
       <p className="listing-desc">{d.description}</p>
+      {featured && (d.phone || site) ? (
+        <div className="featured-contact">
+          {d.phone ? <span>{d.phone}</span> : null}
+          {site ? <span>{site}</span> : null}
+        </div>
+      ) : null}
       <div className="tag-row">{(d.tags || []).map((t) => <span key={t} className="tag">{t}</span>)}</div>
-      <div className="hours-line"><Hours hours={d.hours} seasonEnd={d.season_end} /></div>
-    </Link>
+      <div className={`hours-line${featured ? " hours-line-featured" : ""}`}><Hours hours={d.hours} seasonEnd={d.season_end} /></div>
+    </>
   );
 }
 
@@ -2184,7 +2219,7 @@ function AboutPage() {
               <a href="https://www.mohawkvalleyalmanac.com" target="_blank" rel="noopener noreferrer">Mohawk Valley Almanac</a>.
             </p>
             <p>
-              <strong>Free to be listed, always.</strong> Listings are free and will stay free. Some businesses may someday pay for extra visibility, like a featured spot, but anything paid will always be clearly labeled, so you'll know the difference.
+              <strong>Free to be listed.</strong> Listings are free. Businesses can pay to be Featured, and Featured listings are always labeled. If you run a business and want to know more, see <Link to="/advertise">Advertise</Link>.
             </p>
             <p>
               Run a farm, farm stand, market, or small business in the region? Click{" "}
@@ -2204,6 +2239,156 @@ function AboutPage() {
           <div className="about-support">
             <p className="about-support-lead">Like what you've found here?</p>
             <SupportButton href={BMC_SUPPORT_URL} />
+          </div>
+        </div>
+      </div>
+      <Footer />
+    </div>
+  );
+}
+
+// /advertise: what a paid Featured listing gets and costs, how it's labeled, a
+// sample card, and a "Get started" form. Same single-page shell as About. The
+// page is linked from the footer and the About page, not the top navigation.
+// No payment on the site: the form saves an inquiry to
+// public.advertise_inquiries (src/utils/advertise-inquiry.js), and a $149
+// PayPal invoice follows by email.
+const ADVERTISE_DESCRIPTION =
+  "Listings on the Hudson Valley Almanac are free. Businesses can pay $149 a year to be Featured: top placement on their county and category pages and a Featured badge, always labeled.";
+
+const SAMPLE_FEATURED_LISTING = {
+  id: null,
+  slug: null,
+  name: "Your Farm Name",
+  category: "food",
+  town: "Your Town",
+  county: "Your County",
+  description: "Your full description goes here: what you grow or make, when you're open, how to order or reserve a share, and what makes the drive worth it.",
+  phone: "(518) 555-0100",
+  website: "https://www.yourfarm.com",
+  hours: "Sat-Sun 9am-5pm, May through October",
+  tags: ["Farm Stand", "CSA"],
+  season_end: null,
+};
+
+function AdvertisePage() {
+  const [form, setForm] = useState({ business_name: "", contact_name: "", email: "", phone: "", message: "" });
+  const [state, setState] = useState("idle"); // idle | sending | sent | error
+  const [problem, setProblem] = useState("");
+  const [honeypot, setHoneypot] = useState("");
+  const renderedAt = useRef(Date.now());
+  const inFlight = useRef(false);
+  const set = (key) => (e) => setForm({ ...form, [key]: e.target.value });
+
+  async function handleSubmit(e) {
+    e.preventDefault();
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setProblem("");
+    setState("sending");
+    try {
+      const outcome = await sendInquiry(supabase, form, { honeypot, renderedAt: renderedAt.current });
+      if (outcome.result === "invalid") {
+        setProblem(outcome.message);
+        setState("idle");
+      } else if (outcome.result === "sent") {
+        trackEvent("advertise_inquiry", {});
+        setState("sent");
+      } else {
+        setState("idle");
+      }
+    } catch (err) {
+      setState("error");
+    } finally {
+      inFlight.current = false;
+    }
+  }
+
+  return (
+    <div className="listing-page-wrap">
+      <PageMeta
+        title="Advertise on the Almanac — Hudson Valley Almanac"
+        description={ADVERTISE_DESCRIPTION}
+        canonical={`${SITE_ORIGIN}/advertise`}
+      />
+      <div className="topbar">{TOPBAR_TEXT}</div>
+      <div className="listing-page-nav">
+        <Link to="/" className="back-link">← Back to all resources</Link>
+      </div>
+      <div className="listing-page-article">
+        <header className="listing-page-masthead">
+          <div className="listing-page-eyebrow">Hudson Valley Almanac · Advertise</div>
+          <h1 className="listing-page-title">Advertise on the Almanac</h1>
+        </header>
+        <div className="listing-page-body">
+          <p className="about-lede">
+            People use the Almanac to find farms, farm stands, CSAs, markets, and rural businesses across the Hudson Valley. Listings are free. Businesses can pay to be Featured.
+          </p>
+          <div className="about-body">
+            <h2 className="advertise-heading">Featured listing</h2>
+            <p className="advertise-price"><strong>$149 a year.</strong> The price is locked for founding members, and founding spots are limited.</p>
+            <ul className="advertise-perks">
+              <li>Top placement on your county page and your category page.</li>
+              <li>A "Featured" badge on your listing.</li>
+              <li>Your full description, website, phone, and hours shown up front.</li>
+            </ul>
+            <p>The Almanac is text-only, so Featured listings don't include photos.</p>
+
+            <h2 className="advertise-heading">How Featured works</h2>
+            <p>
+              Featured listings are always labeled, and the badge shows the placement is paid. I never change a business's facts or hide a drawback because it advertises. Paid placement only changes the order on county and category pages.
+            </p>
+
+            <h2 className="advertise-heading">What it looks like</h2>
+            <p className="advertise-sample-label">Sample listing, not a real business.</p>
+            <div className="advertise-sample listing-card listing-card-featured" aria-label="Sample listing, not a real business">
+              <ResultCardBody d={SAMPLE_FEATURED_LISTING} featured />
+            </div>
+
+            <h2 className="advertise-heading" id="get-started">Get started</h2>
+            {state === "sent" ? (
+              <p><strong>Thanks! I got it.</strong> I'll reply by email within a few days. After you sign up, I send a PayPal invoice for $149, which you can pay by card or PayPal.</p>
+            ) : (
+              <form className="submit-form advertise-form" onSubmit={handleSubmit} noValidate>
+                <label htmlFor="adv-business">Business name</label>
+                <input id="adv-business" value={form.business_name} onChange={set("business_name")} maxLength={INQUIRY_MAX_LENGTHS.business_name} autoComplete="organization" required />
+                <div className="form-row">
+                  <div>
+                    <label htmlFor="adv-name">Your name</label>
+                    <input id="adv-name" value={form.contact_name} onChange={set("contact_name")} maxLength={INQUIRY_MAX_LENGTHS.contact_name} autoComplete="name" required />
+                  </div>
+                  <div>
+                    <label htmlFor="adv-email">Email</label>
+                    <input id="adv-email" type="email" value={form.email} onChange={set("email")} maxLength={INQUIRY_MAX_LENGTHS.email} autoComplete="email" required />
+                  </div>
+                </div>
+                <label htmlFor="adv-phone">Phone (optional)</label>
+                <input id="adv-phone" type="tel" value={form.phone} onChange={set("phone")} maxLength={INQUIRY_MAX_LENGTHS.phone} autoComplete="tel" />
+                <label htmlFor="adv-message">Message (optional)</label>
+                <textarea id="adv-message" rows={4} value={form.message} onChange={set("message")} maxLength={INQUIRY_MAX_LENGTHS.message} />
+                {/* Honeypot: hidden from people and screen readers, so only bots
+                    fill it. A filled one shows the thank-you without saving. */}
+                <div aria-hidden="true" style={{ position: "absolute", left: "-10000px", top: "auto", width: 1, height: 1, overflow: "hidden" }}>
+                  <label htmlFor="adv-reference">Leave this field empty</label>
+                  <input id="adv-reference" name="advertise_reference" type="text" tabIndex={-1} autoComplete="off" value={honeypot} onChange={(e) => setHoneypot(e.target.value)} />
+                </div>
+                {problem ? <p className="advertise-problem" role="alert">{problem}</p> : null}
+                {state === "error" ? (
+                  <p className="advertise-problem" role="alert">
+                    Something went wrong sending the form. Please email <a href={`mailto:${CONTACT_EMAIL}?subject=Featured listing`}>{CONTACT_EMAIL}</a> instead.
+                  </p>
+                ) : null}
+                <button type="submit" className="btn-primary" disabled={state === "sending"}>
+                  {state === "sending" ? "Sending" : "Send"}
+                </button>
+              </form>
+            )}
+            <p>
+              No payment happens on this site. After you sign up, I send a PayPal invoice for $149, which you can pay by card or PayPal.
+            </p>
+            <p>
+              You can also email <a href={`mailto:${CONTACT_EMAIL}?subject=Featured listing`}>{CONTACT_EMAIL}</a>, and I'll reply within a few days.
+            </p>
           </div>
         </div>
       </div>
@@ -3180,6 +3365,7 @@ function ListingPage() {
         ) : (
           <>
             <div className="listing-page-masthead">
+              {isPaidFeaturedId(listing.id) ? <div className="listing-page-featured"><FeaturedBadge /> <span>Paid placement</span></div> : null}
               <h1 className="listing-page-title">{listing.name}</h1>
               <div className="listing-page-sub">
                 {cat ? `${cat.icon} ${cat.label} - ` : ""}
