@@ -17,6 +17,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { NON_GEOGRAPHIC_COUNTIES, countySlug } from "../src/catalog.js";
 import { assertMapSnapshot, assertSupabaseEnvForCi } from "../src/utils/map-snapshot.js";
+import { paidFeaturedIds } from "../src/utils/featured.js";
 
 const OUT_PATH = resolve(
   dirname(fileURLToPath(import.meta.url)),
@@ -35,17 +36,27 @@ const SUPABASE_ANON_KEY =
 // (email, submitter_name, submitter_email, first_contacted_email, ...) are never
 // written into the snapshot, which becomes publicly-served static files. Keeps
 // the snapshot (and the loader data inlined into each prerendered page) lean too.
-const COLUMNS =
+const BASE_COLUMNS =
   "id, slug, name, description, category, county, town, established, tags, address, phone, website, hours, featured, created_at, verified_at, season_end, last_verified";
+// featured_until (paid Featured placement, see src/utils/featured.js) is asked
+// for separately so a database that doesn't have the column yet still builds:
+// the fetch falls back to BASE_COLUMNS and nothing is Featured.
+const COLUMNS = `${BASE_COLUMNS}, featured_until`;
 
-async function fetchPublishedListings() {
+// True for PostgREST's "column does not exist" error about featured_until.
+function isMissingFeaturedUntil(err) {
+  const text = `${err?.message || ""} ${err?.details || ""} ${err?.hint || ""}`;
+  return (err?.code === "42703" || /does not exist/i.test(text)) && /featured_until/.test(text);
+}
+
+async function fetchPublishedListings(columns = COLUMNS) {
   const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
   const pageSize = 1000;
   const all = [];
   for (let from = 0; ; from += pageSize) {
     const { data, error } = await supabase
       .from("listings")
-      .select(COLUMNS)
+      .select(columns)
       .eq("status", "published")
       .not("slug", "is", null)
       .order("name", { ascending: true })
@@ -181,7 +192,13 @@ async function main() {
   let listings = [];
   if (SUPABASE_URL && SUPABASE_ANON_KEY) {
     try {
-      listings = await fetchPublishedListings();
+      try {
+        listings = await fetchPublishedListings(COLUMNS);
+      } catch (err) {
+        if (!isMissingFeaturedUntil(err)) throw err;
+        console.warn("[snapshot] listings.featured_until doesn't exist yet; building with no paid Featured listings.");
+        listings = await fetchPublishedListings(BASE_COLUMNS);
+      }
       console.log(`[snapshot] ${listings.length} published listings fetched.`);
     } catch (err) {
       console.warn(
@@ -218,9 +235,14 @@ async function main() {
   // far too big to ship): the home page stats line and the footer county count.
   // Counties exclude the non-geographic buckets (Statewide, Online). Zeros mean
   // no snapshot, and the UI falls back to count-free copy.
+  const builtOn = todayInNewYork();
   const stats = {
     // Build date (New York), e.g. for the home page's weekly featured trail.
-    builtOn: todayInNewYork(),
+    builtOn,
+    // Listings with paid Featured placement on the build date (featured_until
+    // today or later). Pages sort these first and label them "Featured"; the
+    // nightly rebuild drops a listing the day after its featured_until.
+    paidFeaturedIds: paidFeaturedIds(listings, builtOn),
     listingCount: listings.length,
     countyCount: new Set(
       listings.map((l) => l.county).filter((c) => c && !NON_GEOGRAPHIC_COUNTIES.has(c))
