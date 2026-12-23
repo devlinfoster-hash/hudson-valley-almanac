@@ -36,7 +36,7 @@ const SUPABASE_ANON_KEY =
 // written into the snapshot, which becomes publicly-served static files. Keeps
 // the snapshot (and the loader data inlined into each prerendered page) lean too.
 const COLUMNS =
-  "id, slug, name, description, category, county, town, established, tags, address, phone, website, hours, featured, created_at, verified_at, season_end, last_verified";
+  "id, slug, name, description, category, county, town, established, tags, address, phone, website, hours, featured, featured_until, created_at, verified_at, season_end, last_verified";
 
 async function fetchPublishedListings() {
   const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);

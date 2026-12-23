@@ -17,6 +17,9 @@ import PwaPrompts from "./pwa/PwaPrompts.jsx";
 import { BOOKS, booksForCounty, booksForListing } from "./data/books.js";
 import { validateEmail, suggestEmailFix } from "./utils/email.js";
 import { submitListing, FIELD_MAX_LENGTHS } from "./utils/submit-listing.js";
+import { submitInquiry, INQUIRY_MAX_LENGTHS } from "./utils/advertise-inquiry.js";
+import { isPaidFeatured, newYorkDate } from "./utils/featured.js";
+import { websiteHref, telHref } from "./utils/map-listings.js";
 import { localToday, isSeasonEnded } from "./utils/season.js";
 import { sortSeasonEndedLast } from "./utils/fall-harvest.js";
 import { BOOK_LINKS } from "./data/book-links.js";
@@ -172,7 +175,7 @@ const QUICK_FILTERS = [
 // private columns (email, submitter_*, first_contacted_*, review_note) that
 // must not be sent to visitors. Add a column here only when the UI renders it.
 const PUBLIC_LISTING_COLUMNS =
-  "id, slug, name, description, category, county, town, established, tags, address, phone, website, hours, featured, verified_at, season_end, last_verified";
+  "id, slug, name, description, category, county, town, established, tags, address, phone, website, hours, featured, featured_until, verified_at, season_end, last_verified";
 
 // The admin dashboard's columns live in src/utils/admin-listings.js.
 
@@ -192,6 +195,7 @@ const NAV_LINKS = [
   { label: "Fall Harvest", to: "/fall-harvest" },
   { label: "Put Your Farm on the Map", to: "/put-your-farm-on-the-map" },
   { label: "About", to: "/about" },
+  { label: "Advertise", to: "/advertise" },
   { label: "Books", to: "/books" },
   { label: "News", to: "/news" },
   { label: "Contact Us", href: `mailto:${CONTACT_EMAIL}` },
@@ -298,6 +302,7 @@ export const routes = [
       { path: "fire-towers", Component: FireTowersPage },
       { path: "freezer-full", Component: FreezerFullPage },
       { path: "about", Component: AboutPage },
+      { path: "advertise", Component: AdvertisePage },
       { path: "books", Component: BooksPage },
       { path: "news", Component: NewsIndexPage },
       {
@@ -509,8 +514,10 @@ export function PageMeta({ title, description, canonical, ogType = "website", no
 
 // A single listing result card, linking to its /listing/:slug page. Shared by the
 // homepage and the county/category/combo landing pages so they render identical
-// markup from the same shape of data.
+// markup from the same shape of data. A paid Featured listing (/advertise) gets
+// FeaturedCard instead.
 function ResultCard({ d }) {
+  if (d.paid_featured || isPaidFeatured(d, newYorkDate())) return <FeaturedCard d={d} />;
   // d.category is a raw DB value; resolve it to its tile (handles multi-key
   // tiles like agency/professional -> "Agencies & Professional Services").
   const cat = getCategoryForKey(d.category);
@@ -530,6 +537,51 @@ function ResultCard({ d }) {
       <div className="tag-row">{(d.tags || []).map((t) => <span key={t} className="tag">{t}</span>)}</div>
       <div className="hours-line"><Hours hours={d.hours} seasonEnd={d.season_end} /></div>
     </Link>
+  );
+}
+
+// The label on every paid Featured listing: says plainly that the placement is paid.
+function FeaturedBadge() {
+  return (
+    <span className="featured-badge">
+      <span className="featured-badge-name">Featured</span>
+      <span className="featured-badge-note">Paid placement</span>
+    </span>
+  );
+}
+
+// A paid Featured listing's card: the badge, the full description, and the
+// website, phone and hours up front. Not one big link like ResultCard, so the
+// website and phone can be links of their own; the name links to the listing
+// page and stretches over the card (see .featured-card-link). `sample` is the
+// example card on /advertise, labeled as not a real business, with no links.
+function FeaturedCard({ d, sample = false }) {
+  const cat = getCategoryForKey(d.category);
+  const web = websiteHref(d.website);
+  const tel = telHref(d.phone);
+  const shownWebsite = (d.website || "").replace(/^https?:\/\//i, "").replace(/\/$/, "");
+  return (
+    <div className={`listing-card is-featured${sample ? " is-sample" : ""}`}>
+      {sample ? <p className="featured-sample-label">Sample listing, not a real business</p> : null}
+      <FeaturedBadge />
+      <div className="listing-card-top">
+        <div>
+          {sample
+            ? <div className="listing-name">{d.name}</div>
+            : <Link to={`/listing/${d.slug}`} className="listing-name featured-card-link">{d.name}</Link>}
+          <div className="listing-meta">{d.meta ?? `${cat ? cat.icon : ""} ${cat ? cat.label : ""} - ${d.town}, ${d.county} Co.${d.established ? " - Est. " + d.established : ""}`}</div>
+        </div>
+      </div>
+      <p className="listing-desc">{d.description}</p>
+      {d.website || d.phone || d.hours ? (
+        <dl className="featured-contact">
+          {d.website ? <><dt>Website</dt><dd>{web && !sample ? <a href={web} target="_blank" rel="noopener noreferrer">{shownWebsite}</a> : shownWebsite}</dd></> : null}
+          {d.phone ? <><dt>Phone</dt><dd>{tel && !sample ? <a href={tel}>{d.phone}</a> : d.phone}</dd></> : null}
+          {d.hours ? <><dt>Hours</dt><dd><Hours hours={d.hours} seasonEnd={d.season_end} /></dd></> : null}
+        </dl>
+      ) : null}
+      <div className="tag-row">{(d.tags || []).map((t) => <span key={t} className="tag">{t}</span>)}</div>
+    </div>
   );
 }
 
@@ -2184,7 +2236,7 @@ function AboutPage() {
               <a href="https://www.mohawkvalleyalmanac.com" target="_blank" rel="noopener noreferrer">Mohawk Valley Almanac</a>.
             </p>
             <p>
-              <strong>Free to be listed, always.</strong> Listings are free and will stay free. Some businesses may someday pay for extra visibility, like a featured spot, but anything paid will always be clearly labeled, so you'll know the difference.
+              <strong>Free to be listed, always.</strong> Listings are free. Businesses can pay to be Featured, and Featured listings are always labeled. The details are on the <Link to="/advertise">Advertise</Link> page.
             </p>
             <p>
               Run a farm, farm stand, market, or small business in the region? Click{" "}
@@ -2204,6 +2256,154 @@ function AboutPage() {
           <div className="about-support">
             <p className="about-support-lead">Like what you've found here?</p>
             <SupportButton href={BMC_SUPPORT_URL} />
+          </div>
+        </div>
+      </div>
+      <Footer />
+    </div>
+  );
+}
+
+// The sample card on /advertise. 555-01xx and example.com are reserved for
+// examples, so neither points at a real business.
+const ADVERTISE_SAMPLE = {
+  name: "Your Farm Name",
+  category: "food",
+  town: "Your Town",
+  county: "Your County",
+  meta: "Farm stand - Your Town, Your County",
+  description: "Your full description appears here: what you grow, make or sell, when you're open, and anything a visitor should know before they drive out.",
+  website: "https://www.example.com",
+  phone: "(555) 555-0100",
+  hours: "Daily 9am-5pm, May through October",
+  tags: ["Farm Stand", "Pick Your Own"],
+};
+
+// /advertise: paid Featured listings. Linked from the footer and the About
+// page, not the header. The form saves to public.advertise_inquiries, the way
+// Submit a Listing saves to public.listings; no payment happens on the site.
+function AdvertisePage() {
+  const [form, setForm] = useState({ business_name: "", contact_name: "", email: "", phone: "", message: "" });
+  const [state, setState] = useState("idle"); // idle | sending | sent | error
+  const [problem, setProblem] = useState("");
+  // Same spam checks as Submit a Listing (src/utils/advertise-inquiry.js).
+  const [honeypot, setHoneypot] = useState("");
+  const renderedAt = useRef(Date.now());
+  const inFlight = useRef(false);
+  const fid = useId();
+  const set = (key) => (e) => setForm({ ...form, [key]: e.target.value });
+
+  async function handleSubmit(e) {
+    e.preventDefault();
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setState("sending");
+    setProblem("");
+    try {
+      const outcome = await submitInquiry(supabase, form, { honeypot, renderedAt: renderedAt.current });
+      if (outcome.result === "invalid") { setProblem(outcome.message); setState("idle"); }
+      else if (outcome.result === "ignored") setState("idle");
+      else { trackEvent("advertise_inquiry"); setState("sent"); }
+    } catch (err) {
+      setState("error");
+    } finally {
+      inFlight.current = false;
+    }
+  }
+
+  return (
+    <div className="listing-page-wrap">
+      <PageMeta
+        title="Advertise — Hudson Valley Almanac"
+        description="Feature your farm or business in the Hudson Valley Almanac for $149 a year, price locked for founding members. Listings stay free, and Featured listings are always labeled."
+        canonical={`${SITE_ORIGIN}/advertise`}
+      />
+      <div className="topbar">{TOPBAR_TEXT}</div>
+      <div className="listing-page-nav">
+        <Link to="/" className="back-link">← Back to all resources</Link>
+      </div>
+      <div className="listing-page-article">
+        <header className="listing-page-masthead">
+          <div className="listing-page-eyebrow">Hudson Valley Almanac · Advertise</div>
+          <h1 className="listing-page-title">Advertise with the Almanac</h1>
+        </header>
+        <div className="listing-page-body">
+          <p className="about-lede">
+            People use the Almanac to find farms, farm stands, CSAs, markets, and rural businesses across the Hudson Valley. Listings are free. Businesses can pay to be Featured.
+          </p>
+          <div className="about-body advertise-body">
+            <section aria-labelledby="advertise-featured">
+              <h2 id="advertise-featured">Featured listing</h2>
+              <p className="advertise-price"><strong>$149 a year, price locked for founding members.</strong> Founding spots are limited.</p>
+              <p>A Featured listing gets:</p>
+              <ul>
+                <li>Top placement on its county page and its category page</li>
+                <li>A "Featured" badge</li>
+                <li>Its full description, website, phone, and hours shown prominently</li>
+              </ul>
+              <p>Like every listing in the Almanac, Featured listings are text only.</p>
+            </section>
+
+            <section aria-labelledby="advertise-honest">
+              <h2 id="advertise-honest">How Featured works</h2>
+              <p>
+                Featured listings are always labeled, and the badge shows the placement is paid. I never change a business's facts or hide a drawback because it advertises. Paid placement only changes the order on county and category pages.
+              </p>
+            </section>
+
+            <section aria-labelledby="advertise-sample">
+              <h2 id="advertise-sample">Sample</h2>
+              <div className="advertise-sample">
+                <FeaturedCard d={ADVERTISE_SAMPLE} sample />
+              </div>
+            </section>
+
+            <section aria-labelledby="advertise-start">
+              <h2 id="advertise-start">Get started</h2>
+              <p>
+                Fill in the form and I'll be in touch. Nothing is paid on this site: after you sign up, I send a PayPal invoice for $149, which you can pay by card or with PayPal.
+              </p>
+              {state === "sent" ? (
+                <div className="advertise-sent" role="status">
+                  <p><strong>Thanks! I got it.</strong> I'll email you within a few days.</p>
+                </div>
+              ) : (
+                <form className="submit-form advertise-form" onSubmit={handleSubmit} noValidate>
+                  <label htmlFor={`${fid}-business`}>Business name</label>
+                  <input id={`${fid}-business`} value={form.business_name} onChange={set("business_name")} maxLength={INQUIRY_MAX_LENGTHS.business_name} autoComplete="organization" required />
+                  <div className="form-row">
+                    <div>
+                      <label htmlFor={`${fid}-name`}>Your name</label>
+                      <input id={`${fid}-name`} value={form.contact_name} onChange={set("contact_name")} maxLength={INQUIRY_MAX_LENGTHS.contact_name} autoComplete="name" required />
+                    </div>
+                    <div>
+                      <label htmlFor={`${fid}-email`}>Email</label>
+                      <input id={`${fid}-email`} type="email" value={form.email} onChange={set("email")} maxLength={INQUIRY_MAX_LENGTHS.email} autoComplete="email" required />
+                    </div>
+                  </div>
+                  <label htmlFor={`${fid}-phone`}>Phone (optional)</label>
+                  <input id={`${fid}-phone`} type="tel" value={form.phone} onChange={set("phone")} maxLength={INQUIRY_MAX_LENGTHS.phone} autoComplete="tel" />
+                  <label htmlFor={`${fid}-message`}>Message (optional)</label>
+                  <textarea id={`${fid}-message`} rows={5} value={form.message} onChange={set("message")} maxLength={INQUIRY_MAX_LENGTHS.message} />
+                  {/* Honeypot: hidden from people and screen readers, so only bots
+                      fill it. A filled one shows the thank-you without inserting. */}
+                  <div aria-hidden="true" className="newsletter-hp">
+                    <label htmlFor={`${fid}-ref`}>Leave this field empty</label>
+                    <input id={`${fid}-ref`} name="company_website" type="text" tabIndex={-1} autoComplete="off" value={honeypot} onChange={(e) => setHoneypot(e.target.value)} />
+                  </div>
+                  {problem ? <p className="advertise-problem" role="alert">{problem}</p> : null}
+                  {state === "error" ? (
+                    <p className="advertise-problem" role="alert">That didn't go through. Please try again, or email <a href={`mailto:${CONTACT_EMAIL}?subject=Featured listing`}>{CONTACT_EMAIL}</a>.</p>
+                  ) : null}
+                  <button type="submit" className="btn-primary" disabled={state === "sending"}>
+                    {state === "sending" ? "Sending" : "Send"}
+                  </button>
+                </form>
+              )}
+              <p className="advertise-email-note">
+                You can also email <a href={`mailto:${CONTACT_EMAIL}?subject=Featured listing`}>{CONTACT_EMAIL}</a>. I reply within a few days.
+              </p>
+            </section>
           </div>
         </div>
       </div>
@@ -3180,6 +3380,7 @@ function ListingPage() {
         ) : (
           <>
             <div className="listing-page-masthead">
+              {listing.paid_featured ? <FeaturedBadge /> : null}
               <h1 className="listing-page-title">{listing.name}</h1>
               <div className="listing-page-sub">
                 {cat ? `${cat.icon} ${cat.label} - ` : ""}
